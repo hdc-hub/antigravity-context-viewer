@@ -102,13 +102,26 @@ function cleanPreloadSource(source) {
   return code;
 }
 
+const WINDOW_LOAD_LINE_REGEX = /^[ \t]*void (?:win\.loadURL\(url\)|loadHubWindowUrl\(win,\s*url[^;\n]*\));/gm;
+
+function injectMeterWindowLoadHook(code, windowLoadHook) {
+  if (!code || typeof code !== 'string') {
+    throw new Error('utils.js 内容为空，无法注入窗口加载钩子');
+  }
+  const matches = code.match(WINDOW_LOAD_LINE_REGEX);
+  if (!matches || matches.length !== 1) {
+    throw new Error('无法定位唯一的窗口 URL 加载语句 (win.loadURL / loadHubWindowUrl)');
+  }
+  return code.replace(WINDOW_LOAD_LINE_REGEX, line => `${windowLoadHook}${line}`);
+}
+
 function verifyCleanStructure(cleanUtils) {
   if (!cleanUtils) return false;
   if (cleanUtils.includes('installContextMeter')) return false;
   if (cleanUtils.includes(TAGS.PROXY_START) || cleanUtils.includes(TAGS.METER_UTILS_START)) return false;
-  const marker = '    void win.loadURL(url);';
+  const loadMatches = cleanUtils.match(WINDOW_LOAD_LINE_REGEX);
   const setupNodeMarker = 'function setupNodeWrapper(env) {';
-  const structuralOk = cleanUtils.split(marker).length === 2 && cleanUtils.includes(setupNodeMarker);
+  const structuralOk = Boolean(loadMatches && loadMatches.length === 1) && cleanUtils.includes(setupNodeMarker);
   return structuralOk && validateSyntax(cleanUtils, 'dist/utils.js');
 }
 
@@ -120,5 +133,6 @@ module.exports = {
   generateMeterPreloadCode,
   cleanUtilsSource,
   cleanPreloadSource,
+  injectMeterWindowLoadHook,
   verifyCleanStructure
 };

@@ -343,3 +343,42 @@ test('回归验证：切换按钮选中态样式完整、固定主题隔离宿�
   assert.equal(cliNormalized.summary.monthTokens, 0, 'CLI 无数据时本月量必须为 0，不得回退全量 referenceCost');
   assert.equal(cliNormalized.summary.totalConversations, 0, 'CLI 分源模式不得误用全量 totalConversations');
 });
+
+// ============================================================================
+// 14. 回归验证：installer-engine 兼容新旧宿主 utils.js 窗口加载语句 (win.loadURL 与 loadHubWindowUrl)
+// ============================================================================
+test('回归验证：installer-engine 兼容 v2.35+ loadHubWindowUrl 与旧版 win.loadURL 的校验、注入与原位清洗', () => {
+  const {
+    generateMeterUtilsCode,
+    cleanUtilsSource,
+    injectMeterWindowLoadHook,
+    verifyCleanStructure
+  } = require('./installer-engine');
+
+  const meterUtils = generateMeterUtilsCode();
+
+  for (const loadStmt of [
+    '    void win.loadURL(url);',
+    '    const skipBootstrapMint = Boolean(options?.partition || options?.navigationPolicy);\n    void loadHubWindowUrl(win, url, { skipBootstrapMint });'
+  ]) {
+    const sampleUtils = [
+      '"use strict";',
+      'function createWindow(url, storageManager, options) {',
+      '    const win = { titleBarStyle: \'hidden\', loadURL: () => {} };',
+      loadStmt,
+      '    return win;',
+      '}',
+      'function setupNodeWrapper(env) {',
+      '    return env;',
+      '}'
+    ].join('\n');
+
+    assert.equal(verifyCleanStructure(sampleUtils), true, `纯净结构应通过校验: ${loadStmt}`);
+    const injected = injectMeterWindowLoadHook(sampleUtils, meterUtils.windowLoadHook);
+    assert.equal(injected.includes('installContextMeter'), true, '注入后必须包含 installContextMeter');
+    assert.doesNotThrow(() => new vm.Script(injected), '注入后必须通过 JS 语法校验');
+
+    const cleaned = cleanUtilsSource(injected);
+    assert.equal(verifyCleanStructure(cleaned), true, `原位清洗后必须恢复纯净结构: ${loadStmt}`);
+  }
+});
