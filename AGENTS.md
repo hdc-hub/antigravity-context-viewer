@@ -2,8 +2,10 @@
 
 ## Source changes
 
-- Edit renderer code in `src/renderer/`, then run `npm run build:renderer`.
-  `meter-renderer.js` is the generated bundle; include it with renderer changes.
+- Edit renderer code in `src/renderer/`. `meter-renderer.js` is a generated bundle
+  (git-ignored, built from `src/renderer/` by `scripts/build-renderer.js`); run
+  `npm run build:renderer` to rebuild it manually, or rely on `cli.js install` /
+  `cli.js live` / `cli.js check` / `npm test` which build it automatically when missing or stale.
 - Run `npm test` after source changes. Tests use temporary directories for settings and usage data.
 - Keep local transcripts, installation manifests, backups and capture output outside the repository.
 - The runtime uses Node.js built-ins and the bundled ASAR engine. No `npm install` is needed.

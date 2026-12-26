@@ -22,6 +22,40 @@ const { resolvePython } = require('./meter-collector');
 const asar = loadAsarEngine();
 const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
+const RENDERER_BUNDLE = path.join(__dirname, 'meter-renderer.js');
+const RENDERER_SOURCES = [
+  'src/renderer/main.js',
+  'src/renderer/template.html',
+  'src/renderer/styles.css',
+  'src/renderer/colors.js',
+  'src/renderer/heatmap.js',
+  'scripts/build-renderer.js'
+];
+
+function ensureRendererBuilt({ verbose = true } = {}) {
+  const bundleStat = fs.existsSync(RENDERER_BUNDLE) ? fs.statSync(RENDERER_BUNDLE) : null;
+  const sourceFiles = RENDERER_SOURCES.map(rel => path.join(__dirname, rel));
+  const stale = !bundleStat || sourceFiles.some(file => {
+    try {
+      return fs.statSync(file).mtimeMs > bundleStat.mtimeMs;
+    } catch {
+      return false;
+    }
+  });
+  if (!stale) return { built: false, bundle: RENDERER_BUNDLE };
+
+  const missing = sourceFiles.filter(file => !fs.existsSync(file));
+  if (missing.length) {
+    throw new Error(`缺少渲染层源文件，无法构建 meter-renderer.js: ${missing.map(f => path.relative(__dirname, f)).join(', ')}`);
+  }
+  if (verbose) {
+    console.log(bundleStat ? '🔨 渲染层源码有更新，正在重新构建 meter-renderer.js...' : '🔨 未发现渲染层产物，正在构建 meter-renderer.js...');
+  }
+  const { buildRenderer } = require('./scripts/build-renderer');
+  buildRenderer();
+  return { built: true, bundle: RENDERER_BUNDLE };
+}
+
 function getDevToolsPort() {
   const appData = process.env.APPDATA || (process.platform === 'darwin'
     ? path.join(os.homedir(), 'Library', 'Application Support')
@@ -45,7 +79,7 @@ async function queryLiveWindow() {
       req.setTimeout(2500, () => req.destroy(new Error('timeout')));
       req.on('error', reject);
     });
-    const target = pages.find(p => p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(p.url));
+    const target = pages.find(p => p.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(p.url));
     if (!target) return { running: true, cdpPort: port, pageFound: false };
     const origin = new URL(target.url).origin;
 
@@ -174,6 +208,14 @@ async function cmdCheck(customPath) {
   console.log('🔍 [Antigravity 对话上下文查看器] 正在执行环境预检...');
   console.log(`  - Node.js 运行时: ${process.version} (${process.execPath})`);
   try {
+    const build = ensureRendererBuilt({ verbose: false });
+    console.log(`  - 渲染层产物: ${build.bundle}${build.built ? '（已自动构建）' : '（已就绪）'}`);
+  } catch (e) {
+    console.error(`  ❌ 渲染层构建失败: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  try {
     const asarPath = findAsarPath(customPath);
     const version = JSON.parse(asar.extractFile(asarPath, 'package.json').toString('utf8')).version;
     console.log(`  - Antigravity 路径: ${asarPath} (v${version})`);
@@ -201,6 +243,7 @@ async function main() {
   if (cmd === 'install') {
     const meterVersion = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
     console.log(`🚀 [Antigravity 对话上下文查看器 v${meterVersion}] 正在安装上下文可视化组件...`);
+    ensureRendererBuilt();
     await ensureLiveBridgeIfNeeded();
     const manifest = await install({ path: customPath, backup: customBackup, force: isForce });
     await tryHotInject();
@@ -210,6 +253,7 @@ async function main() {
     console.log(`✅ ASAR 持久化注入完成: ${manifest.installed}`);
     console.log(`✅ 运行中窗口热挂载状态: ${manifest.liveInjected ? '已即时生效（无需重启）' : '将在下次启动 Antigravity 时自动生效'}`);
   } else if (cmd === 'live') {
+    ensureRendererBuilt();
     await ensureLiveBridgeIfNeeded({ forceLive: true });
     const ok = await tryHotInject();
     if (!ok) throw new Error('未检测到运行中的 Antigravity 主窗口，请先打开 Antigravity 或使用 node cli.js install。');
@@ -239,4 +283,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { cmdStatus, cmdCheck };
+module.exports = { cmdStatus, cmdCheck, ensureRendererBuilt };

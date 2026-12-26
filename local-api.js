@@ -22,7 +22,7 @@ function request(url, body, token) {
 async function connect() {
   const port = Number(fs.readFileSync(getDevToolsPortFile(), 'utf8').split(/\r?\n/)[0]);
   const pages = JSON.parse(await request(`http://127.0.0.1:${port}/json/list`));
-  const page = pages.find(item => item.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(item.url));
+  const page = pages.find(item => item.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(item.url));
   if (!page) throw new Error('Antigravity window not found');
   const origin = new URL(page.url).origin;
   const html = await request(origin + '/');

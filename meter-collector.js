@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const https = require('https');
 const { fileURLToPath } = require('url');
 const { spawn, spawnSync } = require('child_process');
@@ -72,7 +73,8 @@ let pythonQueue = Promise.resolve();
 function request(origin, method, body, token) {
   const url = method ? `${origin}/exa.language_server_pb.LanguageServerService/${method}` : origin + '/';
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { rejectUnauthorized: false, method: method ? 'POST' : 'GET', headers: method ? { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': token } : {} }, response => {
+    const client = url.startsWith('http:') ? http : https;
+    const req = client.request(url, { rejectUnauthorized: false, method: method ? 'POST' : 'GET', headers: method ? { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': token } : {} }, response => {
       let chunks = [], size = 0;
       response.on('data', chunk => { size += chunk.length; if (size > 96 * 1024 * 1024) { req.destroy(new Error('本地响应过大，扫描不完整')); return; } chunks.push(chunk); });
       response.on('end', () => { const text = Buffer.concat(chunks).toString(); if (response.statusCode !== 200) reject(new Error(`本机接口 HTTP ${response.statusCode}`)); else { try { resolve(method ? JSON.parse(text) : text); } catch (e) { reject(e); } } });
@@ -195,7 +197,7 @@ async function scanFiles(media) {
 }
 
 async function collect(origin, id, options = {}) {
-  if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
+  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
   const key = `${origin}/${id}`;
   const previous = conversations.get(key);
   if (previous?.pending) return previous.pending;
@@ -908,6 +910,55 @@ function savePluginSettings(payload = {}, options = {}) {
     planStatus: effectivePlanStatus,
     uiPreferences: settings.uiPreferences
   };
+}
+
+let cachedBuddyCredits = null;
+let cachedBuddyCreditsAt = 0;
+const BUDDY_ADMIN_SOCKET_PATH = '/Users/hdc/Desktop/工作/APP/BuddyGatewayData/admin.sock';
+
+function requestBuddyAdmin(socketPath, routePath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      socketPath,
+      path: routePath,
+      method: 'GET',
+      timeout: 4000
+    }, response => {
+      let text = '';
+      response.on('data', chunk => { text += chunk; });
+      response.on('end', () => {
+        if (response.statusCode !== 200) return reject(new Error(`BuddyGateway HTTP ${response.statusCode}`));
+        try { resolve(JSON.parse(text)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('BuddyGateway timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function fetchBuddyCredits(options = {}) {
+  const force = options.force === true;
+  const socketPath = options.socketPath || process.env.BUDDY_GATEWAY_ADMIN_SOCKET || BUDDY_ADMIN_SOCKET_PATH;
+  if (!force && cachedBuddyCredits && Date.now() - cachedBuddyCreditsAt < 60000) {
+    return cachedBuddyCredits;
+  }
+  try {
+    const [accountsRes, logsRes] = await Promise.all([
+      requestBuddyAdmin(socketPath, '/admin/accounts'),
+      requestBuddyAdmin(socketPath, '/admin/logs').catch(() => ({ logs: [] }))
+    ]);
+    const logs = Array.isArray(logsRes?.logs) ? logsRes.logs.slice(0, 200) : [];
+    const result = { ok: true, connected: true, accounts: Array.isArray(accountsRes?.accounts) ? accountsRes.accounts : [], logs, fetchedAt: Date.now(), socketPath };
+    cachedBuddyCredits = result;
+    cachedBuddyCreditsAt = Date.now();
+    return result;
+  } catch (e) {
+    const result = { ok: false, connected: false, accounts: [], logs: [], error: e.message || 'BuddyGateway 未连接', fetchedAt: Date.now(), socketPath };
+    cachedBuddyCredits = result;
+    cachedBuddyCreditsAt = Date.now();
+    return result;
+  }
 }
 
 let cachedHostUserStatus = null;
@@ -2125,6 +2176,8 @@ module.exports = {
   resolveAccountCustomPlan,
   getPluginSettings,
   savePluginSettings,
+  fetchBuddyCredits,
+  BUDDY_ADMIN_SOCKET_PATH,
   SUBSCRIPTION_ACQUISITION_PRESETS,
   checkUpdateAsync,
   applyUpdateAsync,

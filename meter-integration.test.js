@@ -382,3 +382,116 @@ test('回归验证：installer-engine 兼容 v2.35+ loadHubWindowUrl 与旧版 w
     assert.equal(verifyCleanStructure(cleaned), true, `原位清洗后必须恢复纯净结构: ${loadStmt}`);
   }
 });
+
+// ============================================================================
+// 16. 回归验证：桌面端官方中文语言参数注入与清洗 (lsDefaults.js)
+// ============================================================================
+test('回归验证：lsDefaults.js 注入 --dev_mode 与 --locale=zh-CN 后可重复清洗并恢复原结构', () => {
+  const {
+    injectLocaleArgsToLsDefaults,
+    cleanLsDefaultsSource,
+    verifyLsDefaultsStructure
+  } = require('./installer-engine');
+
+  const sample = [
+    '"use strict";',
+    'Object.defineProperty(exports, "__esModule", { value: true });',
+    'exports.baseLsArgs = baseLsArgs;',
+    'function baseLsArgs(opts) {',
+    '    return [',
+    "        '--standalone',",
+    "        '--api_server_url',",
+    '        exports.LS_API_SERVER_URL,',
+    "        '--cloud_code_endpoint',",
+    '        exports.LS_CLOUD_CODE_ENDPOINT,',
+    '    ];',
+    '}'
+  ].join('\n');
+
+  assert.equal(verifyLsDefaultsStructure(sample), true, '纯净 lsDefaults.js 应通过结构校验');
+  const injected = injectLocaleArgsToLsDefaults(sample, 'zh-CN');
+  assert.equal(injected.includes("'--dev_mode'"), true, '必须注入 --dev_mode');
+  assert.equal(injected.includes("'--locale=zh-CN'"), true, '必须注入 --locale=zh-CN');
+  assert.doesNotThrow(() => new vm.Script(injected), '注入后必须通过 JS 语法校验');
+  assert.equal(verifyLsDefaultsStructure(injected), false, '已注入版本不应再被视为纯净结构');
+
+  const cleaned = cleanLsDefaultsSource(injected);
+  assert.equal(cleaned.includes('--dev_mode'), false, '清洗后不得残留 --dev_mode');
+  assert.equal(cleaned.includes('--locale=zh-CN'), false, '清洗后不得残留 --locale');
+  assert.equal(verifyLsDefaultsStructure(cleaned), true, '清洗后必须恢复纯净结构');
+
+  const reinjected = injectLocaleArgsToLsDefaults(cleaned, 'zh-TW');
+  assert.equal((reinjected.match(/--dev_mode/g) || []).length, 1, '重复注入不得产生重复参数');
+  assert.equal(reinjected.includes("'--locale=zh-TW'"), true, '应支持切换语言');
+});
+
+// ============================================================================
+// 15. BuddyGateway 反代渠道积分聚合与按当前模型渠道匹配
+// ============================================================================
+test('BuddyGateway 反代渠道积分：聚合账号、按模型匹配渠道、多候选按最新日志选择、顶栏格式与未连接降级', () => {
+  const payload = {
+    ok: true,
+    connected: true,
+    accounts: [
+      {
+        id: 'wo_1', label: 'HDC', product: 'workbuddy', enabled: true,
+        credits: { remaining: 3042.65, total: 7058, used: 4015.35, updatedAt: 1797773374737, packageCount: 21 },
+        models: [{ id: 'hy4std', name: 'Hy4' }, { id: 'auto', name: 'Auto' }, { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1' }]
+      },
+      {
+        id: 'co_1', label: 'DC Xiao', product: 'codebuddy', enabled: true,
+        credits: { remaining: 232.76, total: 350, used: 117.24, updatedAt: 1797773633770, packageCount: 2 },
+        models: [{ id: 'auto', name: 'Fast' }, { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1' }, { id: 'glm-5.4', name: 'GLM-5.4' }]
+      },
+      {
+        id: 'qw_1', label: 'phone', product: 'qwenwork', enabled: true,
+        credits: { remaining: 400, updatedAt: 1797773494736 },
+        models: [{ id: 'qwen4-max', name: 'Qwen4-Max' }]
+      },
+      {
+        id: 'wo_disabled', label: 'Disabled', product: 'workbuddy', enabled: false,
+        credits: { remaining: 99999, total: 99999 }, models: [{ id: 'only-disabled', name: 'x' }]
+      }
+    ],
+    logs: [
+      { timestamp: 100, product: 'codebuddy', model: 'deepseek-v4.1-flash' },
+      { timestamp: 200, product: 'workbuddy', model: 'deepseek-v4.1-flash' }
+    ]
+  };
+
+  const channels = core.normalizeBuddyCreditsPayload(payload);
+  assert.equal(channels.length, 3);
+  assert.deepEqual(channels.map(c => c.code), ['WB', 'AI', 'QW']);
+  assert.equal(channels[0].remaining, 3042.65);
+  assert.equal(channels[0].total, 7058);
+  assert.equal(channels[0].hasTotal, true);
+  assert.equal(channels[2].remaining, 400);
+  assert.equal(channels[2].hasTotal, false);
+
+  assert.equal(core.formatBuddyChannelCredits(channels[0]), 'WB:3042.65');
+  assert.equal(core.formatBuddyChannelCredits(channels[1]), 'AI:232.76');
+  assert.equal(core.formatBuddyChannelCredits(channels[2]), 'QW:400');
+  assert.equal(core.formatBuddyChannelCredits({ code: 'WB', unlimited: true }), 'WB:∞');
+  assert.equal(core.formatBuddyChannelCredits(null), '--');
+
+  // 单渠道模型
+  const qwenMatch = core.resolveBuddyChannelsForModel('qwen4-max', channels, payload.logs);
+  assert.equal(qwenMatch.primary.code, 'QW');
+  assert.equal(qwenMatch.candidates.length, 1);
+
+  // 多候选渠道：按最新日志选定实际消耗渠道，同时保留全部候选
+  const dsMatch = core.resolveBuddyChannelsForModel('deepseek-v4.1-flash', channels, payload.logs);
+  assert.equal(dsMatch.primary.code, 'WB');
+  assert.deepEqual(dsMatch.candidates.map(c => c.code).sort(), ['AI', 'WB']);
+
+  // 无日志时回退到固定渠道顺序
+  const noLogMatch = core.resolveBuddyChannelsForModel('deepseek-v4.1-flash', channels, []);
+  assert.equal(noLogMatch.primary.code, 'WB');
+
+  // 官方模型 / 空输入不匹配
+  assert.equal(core.resolveBuddyChannelsForModel('gemini-3.8-flash', channels, payload.logs), null);
+  assert.equal(core.resolveBuddyChannelsForModel('', channels, payload.logs), null);
+
+  // 未连接降级为空渠道
+  assert.deepEqual(core.normalizeBuddyCreditsPayload({ ok: false, connected: false, accounts: [], logs: [] }), []);
+});

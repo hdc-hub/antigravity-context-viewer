@@ -16,7 +16,9 @@ const TAGS = {
   METER_UTILS_START: '// --- Antigravity Context Meter utils Injection Start ---',
   METER_UTILS_END: '// --- Antigravity Context Meter utils Injection End ---',
   METER_PRELOAD_START: '// --- Antigravity Context Meter preload Injection Start ---',
-  METER_PRELOAD_END: '// --- Antigravity Context Meter preload Injection End ---'
+  METER_PRELOAD_END: '// --- Antigravity Context Meter preload Injection End ---',
+  LS_I18N_START: '// --- Antigravity UI Locale Injection Start ---',
+  LS_I18N_END: '// --- Antigravity UI Locale Injection End ---'
 };
 
 function acquireFileLock(targetPath, timeoutMs = 15000) {
@@ -67,7 +69,7 @@ function generateMeterUtilsCode() {
 function generateMeterPreloadCode() {
   return `\n${TAGS.METER_PRELOAD_START}
 // Context Meter v2: narrow read-only conversation scan API
-electron_1.contextBridge.exposeInMainWorld("contextMeterAPI", { scan: (id, force) => electron_1.ipcRenderer.invoke("context-meter:scan", id, force === true), getTokenHistory: (force) => electron_1.ipcRenderer.invoke("context-meter:token-history", force === true), syncOverlay: (opts) => electron_1.ipcRenderer.invoke("context-meter:sync-overlay", opts), recordCalls: (calls) => electron_1.ipcRenderer.invoke("context-meter:record-calls", calls), getSettings: (opts) => electron_1.ipcRenderer.invoke("context-meter:get-settings", opts), saveSettings: (payload) => electron_1.ipcRenderer.invoke("context-meter:save-settings", payload), openExternal: (url) => electron_1.ipcRenderer.invoke("context-meter:open-external", url), getModulesStatus: () => electron_1.ipcRenderer.invoke("context-meter:modules-status"), toggleModule: (name, enable, opts) => electron_1.ipcRenderer.invoke("context-meter:toggle-module", name, enable, opts) });
+electron_1.contextBridge.exposeInMainWorld("contextMeterAPI", { scan: (id, force) => electron_1.ipcRenderer.invoke("context-meter:scan", id, force === true), getTokenHistory: (force) => electron_1.ipcRenderer.invoke("context-meter:token-history", force === true), syncOverlay: (opts) => electron_1.ipcRenderer.invoke("context-meter:sync-overlay", opts), recordCalls: (calls) => electron_1.ipcRenderer.invoke("context-meter:record-calls", calls), getSettings: (opts) => electron_1.ipcRenderer.invoke("context-meter:get-settings", opts), saveSettings: (payload) => electron_1.ipcRenderer.invoke("context-meter:save-settings", payload), openExternal: (url) => electron_1.ipcRenderer.invoke("context-meter:open-external", url), getModulesStatus: () => electron_1.ipcRenderer.invoke("context-meter:modules-status"), toggleModule: (name, enable, opts) => electron_1.ipcRenderer.invoke("context-meter:toggle-module", name, enable, opts), getBuddyCredits: (force) => electron_1.ipcRenderer.invoke("context-meter:buddy-credits", force === true) });
 ${TAGS.METER_PRELOAD_END}\n`;
 }
 
@@ -88,6 +90,34 @@ function cleanUtilsSource(source) {
     .replace(/const _mWin = createWindow\(`\$\{constants_1\.WINDOW_ORIGIN\}:\$\{port\}\/`\);\s*\n\s*try\s*\{\s*require\("\.\/meter-main"\)\.installContextMeter\(_mWin\);[\s\S]*?\}\s*catch\s*\{\}/g, 'createWindow(`${constants_1.WINDOW_ORIGIN}:${port}/`);');
   code = code.replace(/\n {8}autoHideMenuBar:\s*true,/, '');
   return code;
+}
+
+function cleanLsDefaultsSource(source) {
+  if (!source || typeof source !== 'string') return source;
+  const re = new RegExp(`\\n?\\s*${TAGS.LS_I18N_START}[\\s\\S]*?${TAGS.LS_I18N_END}\\n?`, 'g');
+  return source.replace(re, '\n');
+}
+
+function injectLocaleArgsToLsDefaults(source, locale = 'zh-CN') {
+  if (!source || typeof source !== 'string') {
+    throw new Error('lsDefaults.js 内容为空，无法注入语言参数');
+  }
+  const clean = cleanLsDefaultsSource(source);
+  const marker = '        exports.LS_CLOUD_CODE_ENDPOINT,';
+  if (!clean.includes(marker)) {
+    throw new Error('无法定位 lsDefaults.js 的 baseLsArgs 结束标记');
+  }
+  const safeLocale = String(locale || 'zh-CN').replace(/[^A-Za-z0-9_-]/g, '') || 'zh-CN';
+  const block = `\n${TAGS.LS_I18N_START}\n        '--dev_mode',\n        '--locale=${safeLocale}',\n${TAGS.LS_I18N_END}`;
+  return clean.replace(marker, marker + block);
+}
+
+function verifyLsDefaultsStructure(cleanLsDefaults) {
+  if (!cleanLsDefaults) return false;
+  if (cleanLsDefaults.includes(TAGS.LS_I18N_START)) return false;
+  return cleanLsDefaults.includes('function baseLsArgs(opts)') &&
+    cleanLsDefaults.includes('exports.LS_CLOUD_CODE_ENDPOINT,') &&
+    validateSyntax(cleanLsDefaults, 'dist/lsDefaults.js');
 }
 
 function cleanPreloadSource(source) {
@@ -133,6 +163,9 @@ module.exports = {
   generateMeterPreloadCode,
   cleanUtilsSource,
   cleanPreloadSource,
+  cleanLsDefaultsSource,
+  injectLocaleArgsToLsDefaults,
+  verifyLsDefaultsStructure,
   injectMeterWindowLoadHook,
   verifyCleanStructure
 };

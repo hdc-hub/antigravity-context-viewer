@@ -184,6 +184,16 @@
             <span>刷新倒计时: <strong id="ov-claude-reset" style="color:var(--ag-text-primary)">--</strong></span>
           </div>
         </div>
+
+        <!-- BuddyGateway 反代渠道积分（随当前模型渠道切换） -->
+        <div id="buddy-credits-card" class="quota-model-box" style="margin-top:8px;border-color:rgba(16,185,129,0.35)">
+          <div class="quota-row-header">
+            <span class="quota-model-name">🔌 反代渠道积分 (BuddyGateway)</span>
+            <span id="ov-buddy-time" class="key-pill pill-muted" style="font-size:10px;font-variant-numeric:tabular-nums">--:--</span>
+          </div>
+          <div id="ov-buddy-status" class="quota-row-meta" style="display:none">未连接 BuddyGateway</div>
+          <div id="ov-buddy-list" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
       </div>
 
       <!-- 隐藏兼容节点，确保旧模块事件静默降级而不报错 -->

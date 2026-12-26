@@ -12,6 +12,7 @@ const {
   validateSyntax,
   cleanUtilsSource,
   cleanPreloadSource,
+  cleanLsDefaultsSource,
   verifyCleanStructure
 } = require('./installer-engine');
 
@@ -68,7 +69,7 @@ async function tryHotDispose() {
       req.setTimeout(2500, () => req.destroy(new Error('timeout')));
       req.on('error', reject);
     });
-    const targets = pages.filter(p => p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(p.url));
+    const targets = pages.filter(p => p.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(p.url));
     for (const target of targets) {
       let ws = null;
       try {
@@ -174,9 +175,11 @@ async function restore(options = {}) {
     // 5. 脱节状态（当前文件哈希与记录不一致，如用户后续安装了第三方插件或汉化包）：
     let currentUtilsRaw = null;
     let currentPreloadRaw = null;
+    let currentLsDefaultsRaw = null;
     try {
       currentUtilsRaw = extractAsarFile(targetFile, 'dist/utils.js').toString('utf8');
       currentPreloadRaw = extractAsarFile(targetFile, 'dist/preload.js').toString('utf8');
+      try { currentLsDefaultsRaw = extractAsarFile(targetFile, 'dist/lsDefaults.js').toString('utf8'); } catch {}
     } catch {}
 
     const hasMeterTraces = Boolean(
@@ -185,7 +188,7 @@ async function restore(options = {}) {
         currentUtilsRaw.includes(TAGS.METER_UTILS_START) ||
         currentUtilsRaw.includes(TAGS.PROXY_START)
       )
-    );
+    ) || Boolean(currentLsDefaultsRaw && currentLsDefaultsRaw.includes(TAGS.LS_I18N_START));
 
     // 若未传 --force，且当前包含插件痕迹：优先尝试原位手术刀精准解构卸载，完整保留第三方修改与现有构建
     if (!force && hasMeterTraces) {
@@ -204,6 +207,9 @@ async function restore(options = {}) {
           fs.writeFileSync(path.join(staging, 'dist', 'utils.js'), potentialCleanUtils, 'utf8');
           if (potentialCleanPreload) {
             fs.writeFileSync(path.join(staging, 'dist', 'preload.js'), potentialCleanPreload, 'utf8');
+          }
+          if (currentLsDefaultsRaw) {
+            fs.writeFileSync(path.join(staging, 'dist', 'lsDefaults.js'), cleanLsDefaultsSource(currentLsDefaultsRaw), 'utf8');
           }
 
           const additions = [
@@ -236,13 +242,15 @@ async function restore(options = {}) {
           fs.copyFileSync(targetFile, snapshotFile);
 
           const originalEntries = asar.listPackage(targetFile);
-          const hasUnpacked = originalEntries.some(file => {
-            const s = asar.statFile(targetFile, file.slice(1));
-            return s && s.unpacked;
-          });
+          const unpackedFiles = new Set();
+          for (const file of originalEntries) {
+            const name = file.slice(1).replace(/\\/g, '/');
+            const s = asar.statFile(targetFile, name);
+            if (s && s.unpacked && !s.files && !s.link) unpackedFiles.add(name);
+          }
 
-          if (hasUnpacked) {
-            await builtinAsar.createPackageWithOptions(staging, packed, { unpackDir: '**/chrome-devtools-mcp' });
+          if (unpackedFiles.size > 0) {
+            await builtinAsar.createPackageWithOptions(staging, packed, { unpackDir: '**/chrome-devtools-mcp', unpackedFiles });
           } else {
             await builtinAsar.createPackageWithOptions(staging, packed, {});
           }

@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  if (location.protocol !== 'https:' || location.hostname !== '127.0.0.1') return;
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1') return;
   try { globalThis.__AGContextMeter?.dispose?.(); } catch {}
   if (globalThis.__AGContextMeterInstances instanceof Set) {
     for (const fn of Array.from(globalThis.__AGContextMeterInstances)) {
@@ -3604,6 +3604,142 @@
   // ─── 官方模型配额实时监控 (Quota Monitor) ──────────────────────────
   let lastQuotaSummary = null;
   let lastQuotaSync = 0;
+  let lastBuddyCredits = null;
+  let lastBuddySync = 0;
+
+  function getCurrentSessionModel() {
+    return state.latest?.model || state.scan?.latest?.model || '';
+  }
+
+  function resolveCurrentBuddyMatch() {
+    const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
+    if (!core || !lastBuddyCredits?.ok) return null;
+    const channels = core.normalizeBuddyCreditsPayload(lastBuddyCredits);
+    const modelName = getCurrentSessionModel();
+    if (!modelName) return null;
+    return core.resolveBuddyChannelsForModel(modelName, channels, lastBuddyCredits.logs);
+  }
+
+  function formatBuddyUpdatedAt(ts) {
+    if (!ts) return '--:--';
+    try {
+      const d = new Date(ts);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    } catch { return '--:--'; }
+  }
+
+  function renderBuddyCreditsPanel() {
+    const listEl = el('ov-buddy-list');
+    const statusEl = el('ov-buddy-status');
+    const timeEl = el('ov-buddy-time');
+    const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
+    if (!listEl || !statusEl || !core) return;
+
+    if (!lastBuddyCredits || !lastBuddyCredits.ok) {
+      listEl.style.display = 'none';
+      statusEl.style.display = '';
+      statusEl.textContent = '未连接 BuddyGateway';
+      if (timeEl) timeEl.textContent = '--:--';
+      return;
+    }
+
+    const channels = core.normalizeBuddyCreditsPayload(lastBuddyCredits);
+    if (!channels.length) {
+      listEl.style.display = 'none';
+      statusEl.style.display = '';
+      statusEl.textContent = '未发现可用渠道';
+      return;
+    }
+
+    const match = resolveCurrentBuddyMatch();
+    const ordered = match
+      ? [match.primary, ...channels.filter(c => c.product !== match.primary.product)]
+      : channels.slice();
+    const primaryProduct = match?.primary?.product || null;
+
+    statusEl.style.display = 'none';
+    listEl.style.display = '';
+    listEl.textContent = '';
+
+    for (const ch of ordered) {
+      const box = document.createElement('div');
+      box.className = 'quota-model-box';
+      if (ch.product === primaryProduct) box.style.borderColor = 'var(--ag-quota-good,#10b981)';
+
+      const header = document.createElement('div');
+      header.className = 'quota-row-header';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'quota-model-name';
+      const label = ch.accounts?.length > 1
+        ? `${ch.name} (${ch.accounts.length}账号)`
+        : (ch.accounts?.[0]?.label ? `${ch.name} · ${ch.accounts[0].label}` : ch.name);
+      nameEl.textContent = label;
+      nameEl.title = ch.accounts?.map(a => a.label).filter(Boolean).join(' / ') || ch.name;
+      const valEl = document.createElement('span');
+      valEl.className = 'quota-model-pct';
+      const pct = ch.unlimited ? 100 : (ch.hasTotal && ch.total > 0 ? Math.max(0, Math.min(100, (ch.remaining / ch.total) * 100)) : (ch.remaining > 0 ? 100 : 0));
+      valEl.style.color = getQuotaColor(pct);
+      valEl.textContent = core.formatBuddyChannelCredits(ch);
+      header.appendChild(nameEl);
+      header.appendChild(valEl);
+      box.appendChild(header);
+
+      const track = document.createElement('div');
+      track.className = 'quota-bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'quota-bar-fill';
+      fill.style.width = `${pct}%`;
+      fill.style.backgroundColor = getQuotaColor(pct);
+      track.appendChild(fill);
+      box.appendChild(track);
+
+      const meta = document.createElement('div');
+      meta.className = 'quota-row-meta';
+      const left = document.createElement('span');
+      if (ch.unlimited) {
+        left.textContent = '无限额度';
+      } else if (ch.hasTotal && ch.total > 0) {
+        left.textContent = `剩余 ${core.formatBuddyCreditNumber(ch.remaining)} / 总量 ${core.formatBuddyCreditNumber(ch.total)} · 已用 ${core.formatBuddyCreditNumber(ch.used)}`;
+      } else {
+        left.textContent = `剩余 ${core.formatBuddyCreditNumber(ch.remaining)}`;
+      }
+      const right = document.createElement('span');
+      right.textContent = ch.updatedAt ? `更新 ${formatBuddyUpdatedAt(ch.updatedAt)}` : '';
+      meta.appendChild(left);
+      meta.appendChild(right);
+      box.appendChild(meta);
+
+      listEl.appendChild(box);
+    }
+
+    if (timeEl) timeEl.textContent = `更新于 ${formatBuddyUpdatedAt(lastBuddyCredits.fetchedAt)}`;
+  }
+
+  function applyBuddyQuotaBadge() {
+    const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
+    const qAmount = el('quota-amount');
+    const bQuota = el('badge-quota');
+    const ovQuota = el('overflow-quota-val');
+    if (!core || !qAmount) return false;
+    const match = resolveCurrentBuddyMatch();
+    if (!match || !match.primary) return false;
+
+    const primaryText = core.formatBuddyChannelCredits(match.primary);
+    qAmount.textContent = primaryText;
+    if (ovQuota) ovQuota.textContent = primaryText;
+    if (bQuota) {
+      const pct = match.primary.hasTotal && match.primary.total > 0
+        ? (match.primary.remaining / match.primary.total) * 100
+        : (match.primary.remaining > 0 ? 100 : 0);
+      bQuota.style.color = getQuotaColor(pct);
+      const hoverLines = match.candidates.map(c => {
+        const suffix = c.product === match.primary.product ? '（当前）' : '';
+        return `${c.name} ${core.formatBuddyChannelCredits(c)}${suffix}`;
+      });
+      bQuota.title = `反代渠道积分：${hoverLines.join(' / ')}（点击展开详情）`;
+    }
+    return true;
+  }
 
   function formatCountdown(isoStr) {
     if (!isoStr) return '--';
@@ -3710,7 +3846,18 @@
       const minPct = pcts.length ? Math.min(...pcts) : 100;
       if (bQuota) {
         bQuota.style.color = getQuotaColor(minPct);
+        bQuota.title = '当前账号模型配额余量与重置倒计时（点击展开详情）';
       }
+    }
+
+    renderBuddyCreditsPanel();
+    if (applyBuddyQuotaBadge()) {
+      const timeEl0 = el('ov-quota-time');
+      if (timeEl0) {
+        const now0 = new Date();
+        timeEl0.textContent = `更新于 ${String(now0.getHours()).padStart(2, '0')}:${String(now0.getMinutes()).padStart(2, '0')}:${String(now0.getSeconds()).padStart(2, '0')}`;
+      }
+      return;
     }
 
     const timeEl = el('ov-quota-time');
@@ -3718,6 +3865,43 @@
       const now = new Date();
       timeEl.textContent = `更新于 ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
     }
+  }
+
+  async function pollBuddyCredits(force = false) {
+    const isTest = typeof window !== 'undefined' && window.__APP_CONFIG__?.csrfToken === 'test';
+    if (isTest) return;
+    if (!force && Date.now() - lastBuddySync < 15000) return;
+    lastBuddySync = Date.now();
+    try {
+      if (typeof window !== 'undefined' && typeof window.contextMeterAPI?.getBuddyCredits === 'function') {
+        lastBuddyCredits = await window.contextMeterAPI.getBuddyCredits(force);
+      } else if (typeof window !== 'undefined' && window.__AGContextMeterLive?.port) {
+        const live = window.__AGContextMeterLive;
+        const r = await fetch(`http://127.0.0.1:${live.port}/buddy-credits`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token },
+          body: JSON.stringify({ force })
+        });
+        lastBuddyCredits = await r.json().catch(() => null);
+      }
+      renderBuddyCreditsPanel();
+      applyBuddyQuotaBadge();
+    } catch {}
+  }
+
+  function syncBuddyBadgeIfNeeded() {
+    if (lastBuddyCredits && Date.now() - lastBuddySync < 15000) return;
+    void pollBuddyCredits(false);
+  }
+
+  let lastAppliedQuotaModel = '';
+  function syncQuotaBadgeForCurrentModel() {
+    const modelName = getCurrentSessionModel();
+    if (modelName === lastAppliedQuotaModel) return;
+    lastAppliedQuotaModel = modelName;
+    renderBuddyCreditsPanel();
+    if (applyBuddyQuotaBadge()) return;
+    if (lastQuotaSummary) renderQuotaData(lastQuotaSummary);
   }
 
   async function pollLiveQuota() {
@@ -3771,6 +3955,8 @@
     host.hidden = false;
     host.setAttribute('data-has-session', state.route ? 'true' : 'false');
     ensureHostDocked();
+    syncBuddyBadgeIfNeeded();
+    syncQuotaBadgeForCurrentModel();
     if (!state.route) {
       hideContextTooltip();
       const barFill = el('bar-fill');
@@ -4111,6 +4297,7 @@
     if (id && !state.requestBusy && Date.now() >= state.requestNext) void requestPoll(state.generation, id);
     if (id && !state.scanBusy && Date.now() >= state.scanNext) void scan(state.generation, id);
     if (Date.now() - lastQuotaSync > 8000) { lastQuotaSync = Date.now(); void pollLiveQuota(); }
+    if (Date.now() - lastBuddySync > 15000) { void pollBuddyCredits(false); }
     if (Date.now() - lastHistorySync > 15000) {
       lastHistorySync = Date.now();
       void syncTokenHistoryFromHost(false);
@@ -4119,6 +4306,7 @@
 
   timer = setInterval(tick, 500);
   void pollLiveQuota();
+  void pollBuddyCredits(true);
   globalThis.__AGContextMeter = {
     version: typeof METER_VERSION !== 'undefined' ? METER_VERSION : '0.8.2',
     ensureAlive: () => {

@@ -20,6 +20,9 @@ const {
   generateMeterPreloadCode,
   cleanUtilsSource,
   cleanPreloadSource,
+  cleanLsDefaultsSource,
+  injectLocaleArgsToLsDefaults,
+  verifyLsDefaultsStructure,
   injectMeterWindowLoadHook,
   verifyCleanStructure
 } = require('./installer-engine');
@@ -79,7 +82,7 @@ async function tryHotInject() {
       req.setTimeout(2500, () => req.destroy(new Error('timeout')));
       req.on('error', reject);
     });
-    const targets = pages.filter(p => p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(p.url));
+    const targets = pages.filter(p => p.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(p.url));
     if (!targets.length) return false;
 
     const stateDir = getStateDir();
@@ -207,10 +210,12 @@ async function install(options = {}) {
     if (sourceArchive === installed) {
       let currentUtilsRaw = null;
       let currentPreloadRaw = null;
+      let currentLsDefaultsRaw = null;
       let targetHostVer = null;
       try {
         currentUtilsRaw = extractAsarFile(installed, 'dist/utils.js').toString('utf8');
         currentPreloadRaw = extractAsarFile(installed, 'dist/preload.js').toString('utf8');
+        try { currentLsDefaultsRaw = extractAsarFile(installed, 'dist/lsDefaults.js').toString('utf8'); } catch {}
         targetHostVer = JSON.parse(extractAsarFile(installed, 'package.json').toString('utf8')).version;
       } catch (e) {
         throw new Error(`无法解析当前目标 ASAR 内容: ${e.message}`);
@@ -219,7 +224,8 @@ async function install(options = {}) {
       const hasPluginTrace = currentUtilsRaw.includes('installContextMeter') ||
                              currentUtilsRaw.includes(TAGS.METER_UTILS_START) ||
                              currentUtilsRaw.includes(TAGS.PROXY_START) ||
-                             currentPreloadRaw.includes(TAGS.CHINESE_START);
+                             currentPreloadRaw.includes(TAGS.CHINESE_START) ||
+                             Boolean(currentLsDefaultsRaw && currentLsDefaultsRaw.includes(TAGS.LS_I18N_START));
 
       if (!hasPluginTrace) {
         // 场景 A: 纯净宿主（全新安装或宿主官方升级后，无本插件任何模块痕迹）
@@ -322,9 +328,14 @@ async function install(options = {}) {
       clearAsarCache(sourceArchive);
       extractAllAsar(sourceArchive, staging);
 
-      // 先完成底层 utils 与 preload 的全量原位清洗
+      // 先完成底层 utils、preload 与 lsDefaults 的全量原位清洗
       let cleanUtils = cleanUtilsSource(inPlaceCleanedUtils || extractAsarFile(sourceArchive, 'dist/utils.js').toString('utf8'));
       let cleanPreload = cleanPreloadSource(inPlaceCleanedPreload || extractAsarFile(sourceArchive, 'dist/preload.js').toString('utf8'));
+      let cleanLsDefaults = null;
+      try {
+        const rawLsDefaults = extractAsarFile(sourceArchive, 'dist/lsDefaults.js').toString('utf8');
+        cleanLsDefaults = cleanLsDefaultsSource(rawLsDefaults);
+      } catch {}
 
       if (!verifyCleanStructure(cleanUtils)) {
         throw new Error('清洗后的 utils.js 结构校验未通过 (Unexpected createWindow/setupNodeWrapper) 或 JavaScript 语法自证失败，中止写入以保护宿主环境。');
@@ -332,6 +343,7 @@ async function install(options = {}) {
 
       let finalUtils = cleanUtils;
       let finalPreload = cleanPreload;
+      let finalLsDefaults = cleanLsDefaults;
 
       // 6. 极简 Context Meter 监控模块组装注入
       const meterUtils = generateMeterUtilsCode();
@@ -354,6 +366,14 @@ async function install(options = {}) {
 
       finalPreload += generateMeterPreloadCode();
 
+      // 6.5 注入桌面端官方中文语言参数（devMode + locale）
+      if (finalLsDefaults) {
+        finalLsDefaults = injectLocaleArgsToLsDefaults(finalLsDefaults, 'zh-CN');
+        if (!validateSyntax(finalLsDefaults, 'dist/lsDefaults.js')) {
+          throw new Error('注入后生成的 dist/lsDefaults.js 未通过 JavaScript 语法编译断言，中止写入以保护宿主安全。');
+        }
+      }
+
       // 7. 写回前对最终 JavaScript 语法做严格校验断言
       if (!validateSyntax(finalUtils, 'dist/utils.js')) {
         throw new Error('注入后生成的 dist/utils.js 未通过 JavaScript 语法编译断言，中止写入以保护宿主安全。');
@@ -364,6 +384,9 @@ async function install(options = {}) {
 
       fs.writeFileSync(path.join(staging, 'dist', 'utils.js'), finalUtils, 'utf8');
       fs.writeFileSync(path.join(staging, 'dist', 'preload.js'), finalPreload, 'utf8');
+      if (finalLsDefaults) {
+        fs.writeFileSync(path.join(staging, 'dist', 'lsDefaults.js'), finalLsDefaults, 'utf8');
+      }
 
       // 8. 拷贝各模块 additions
       const additions = [
@@ -391,13 +414,15 @@ async function install(options = {}) {
       }
 
       const originalEntries = asar.listPackage(sourceArchive);
-      const hasUnpacked = originalEntries.some(file => {
-        const s = asar.statFile(sourceArchive, file.slice(1));
-        return s && s.unpacked;
-      });
+      const unpackedFiles = new Set();
+      for (const file of originalEntries) {
+        const name = file.slice(1).replace(/\\/g, '/');
+        const s = asar.statFile(sourceArchive, name);
+        if (s && s.unpacked && !s.files && !s.link) unpackedFiles.add(name);
+      }
 
-      if (hasUnpacked) {
-        await builtinAsar.createPackageWithOptions(staging, packed, { unpackDir: '**/chrome-devtools-mcp' });
+      if (unpackedFiles.size > 0) {
+        await builtinAsar.createPackageWithOptions(staging, packed, { unpackDir: '**/chrome-devtools-mcp', unpackedFiles });
       } else {
         await builtinAsar.createPackageWithOptions(staging, packed, {});
       }
@@ -406,6 +431,7 @@ async function install(options = {}) {
       const allowedChanges = [
         'dist/utils.js',
         'dist/preload.js',
+        'dist/lsDefaults.js',
         'dist/i18n/zh-CN.json',
         'dist/i18n/i18n-runtime.js',
         ...additions.map(f => 'dist/' + f)
@@ -447,7 +473,7 @@ async function install(options = {}) {
         patchedSha256: sha(fs.readFileSync(packed)),
         originalFilesVerified: verified,
         added: additions.map(f => 'dist/' + f),
-        modified: ['dist/utils.js', 'dist/preload.js'],
+        modified: ['dist/utils.js', 'dist/preload.js', 'dist/lsDefaults.js'],
         installedAt: new Date().toISOString(),
         enabledModules: ['meter']
       };

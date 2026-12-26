@@ -10,13 +10,14 @@ const {
   collectTokenHistoryAsync,
   recordModelCalls,
   getPluginSettings,
-  savePluginSettings
+  savePluginSettings,
+  fetchBuddyCredits
 } = require('./meter-collector');
 const { getStateDir } = require('./asar-engine');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1MB 传输体积上限
 const MAX_RECORD_CALLS = 500; // 单批次最大记录数
-const ALLOWED_ROUTES = ['/scan', '/token-history', '/record-calls', '/get-settings', '/save-settings'];
+const ALLOWED_ROUTES = ['/scan', '/token-history', '/record-calls', '/get-settings', '/save-settings', '/buddy-credits'];
 
 (async () => {
   const api = await connect();
@@ -80,6 +81,12 @@ const ALLOWED_ROUTES = ['/scan', '/token-history', '/record-calls', '/get-settin
           const result = savePluginSettings(request);
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/buddy-credits') {
+          const data = await fetchBuddyCredits({ force: request.force === true });
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(data));
           return;
         }
         if (req.url === '/token-history') {

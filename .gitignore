@@ -15,6 +15,9 @@ Thumbs.db
 dist/
 releases/
 
+# Generated renderer bundle (built from src/renderer/ via scripts/build-renderer.js)
+/meter-renderer.js
+
 # Local development records
 .local/
 HANDOFF_NEXT_SESSION.md

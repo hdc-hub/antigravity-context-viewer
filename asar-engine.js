@@ -102,7 +102,10 @@ const builtinAsar = {
   async createPackageWithOptions(srcDir, destAsar, options = {}) {
     let offset = 0;
     const chunks = [];
-    const unpackMatcher = options.unpackDir ? (relPosix => relPosix.includes('chrome-devtools-mcp')) : () => false;
+    const unpackedSet = options.unpackedFiles instanceof Set ? options.unpackedFiles : null;
+    const unpackMatcher = relPosix =>
+      Boolean(options.unpackDir && relPosix.includes('chrome-devtools-mcp')) ||
+      Boolean(unpackedSet && unpackedSet.has(relPosix));
 
     function build(currentDir, relPosix) {
       const files = {};

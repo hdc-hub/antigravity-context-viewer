@@ -82,10 +82,10 @@ node cli.js restore
 本项目纯原生 Node.js 实现（要求 Node.js `>= 22.4.0`），零外部 npm 运行时依赖：
 
 ```bash
-# 重新打包构建极简渲染层产物 (src/renderer -> meter-renderer.js)
+# 重新打包构建极简渲染层产物 (src/renderer -> meter-renderer.js，可选；安装/测试时会自动构建)
 npm run build:renderer
 
-# 构建并运行全量单元与集成回归测试（63 项测试）
+# 构建并运行全量单元与集成回归测试（66 项测试）
 npm test
 ```
 
@@ -108,7 +108,7 @@ antigravity-context-viewer/
 ├── meter-core.js             # 上下文占比、速度计算与热力图核心纯函数
 ├── meter-main.js             # Electron 主进程预加载与 IPC 桥接注入脚本
 ├── restore.js                # 原始备份校验与无损还原器
-├── meter-renderer.js         # 极简渲染层构建产物
+├── meter-renderer.js         # 极简渲染层构建产物（自动生成，不入库）
 ├── meter-core.test.js        # 核心算法与数据聚合单元测试
 ├── meter-integration.test.js # 热挂载、跨平台及渲染回归集成测试
 ├── src/renderer/             # 极简渲染层源码

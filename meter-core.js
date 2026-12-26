@@ -1882,8 +1882,104 @@
     }
   }
 
+  const BUDDY_CHANNEL_META = {
+    workbuddy: { code: 'WB', name: 'WorkBuddy' },
+    codebuddy: { code: 'AI', name: 'WorkBuddy AI' },
+    qwenwork: { code: 'QW', name: 'QwenWork' }
+  };
+  const BUDDY_CHANNEL_ORDER = ['workbuddy', 'codebuddy', 'qwenwork'];
+
+  function normalizeBuddyModelKey(raw) {
+    return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function normalizeBuddyCreditsPayload(payload) {
+    const accounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+    const byProduct = new Map();
+    for (const acc of accounts) {
+      if (!acc || acc.enabled === false) continue;
+      const product = String(acc.product || '').toLowerCase();
+      if (!BUDDY_CHANNEL_META[product]) continue;
+      let ch = byProduct.get(product);
+      if (!ch) {
+        ch = {
+          product,
+          code: BUDDY_CHANNEL_META[product].code,
+          name: BUDDY_CHANNEL_META[product].name,
+          remaining: 0,
+          total: 0,
+          used: 0,
+          hasRemaining: false,
+          hasTotal: false,
+          unlimited: false,
+          updatedAt: 0,
+          accounts: [],
+          models: []
+        };
+        byProduct.set(product, ch);
+      }
+      const c = acc.credits || {};
+      ch.accounts.push({ id: acc.id || '', label: acc.label || acc.userName || acc.email || '' });
+      if (c.unlimited === true) ch.unlimited = true;
+      if (typeof c.remaining === 'number' && Number.isFinite(c.remaining)) { ch.remaining += c.remaining; ch.hasRemaining = true; }
+      if (typeof c.total === 'number' && Number.isFinite(c.total)) { ch.total += c.total; ch.hasTotal = true; }
+      if (typeof c.used === 'number' && Number.isFinite(c.used)) { ch.used += c.used; }
+      if (typeof c.updatedAt === 'number' && c.updatedAt > ch.updatedAt) ch.updatedAt = c.updatedAt;
+      for (const m of Array.isArray(acc.models) ? acc.models : []) {
+        if (!m || !m.id) continue;
+        if (!ch.models.some(x => x.id === m.id)) {
+          ch.models.push({ id: String(m.id), name: String(m.name || m.id), creditMultiplier: typeof m.creditMultiplier === 'number' ? m.creditMultiplier : null });
+        }
+      }
+    }
+    return BUDDY_CHANNEL_ORDER.filter(p => byProduct.has(p)).map(p => byProduct.get(p));
+  }
+
+  function resolveBuddyChannelsForModel(modelName, channels, logs) {
+    const key = normalizeBuddyModelKey(modelName);
+    if (!key || !Array.isArray(channels) || !channels.length) return null;
+    const candidates = channels.filter(ch => (ch.models || []).some(m =>
+      normalizeBuddyModelKey(m.id) === key || normalizeBuddyModelKey(m.name) === key
+    ));
+    if (!candidates.length) return null;
+    let primary = candidates[0];
+    if (candidates.length > 1 && Array.isArray(logs) && logs.length) {
+      const candidateProducts = new Set(candidates.map(c => c.product));
+      let latest = null;
+      for (const log of logs) {
+        if (!log || !candidateProducts.has(String(log.product || '').toLowerCase())) continue;
+        if (normalizeBuddyModelKey(log.model) !== key) continue;
+        if (!latest || Number(log.timestamp || 0) > Number(latest.timestamp || 0)) latest = log;
+      }
+      if (latest) {
+        const hit = candidates.find(c => c.product === String(latest.product).toLowerCase());
+        if (hit) primary = hit;
+      }
+    }
+    return { primary, candidates };
+  }
+
+  function formatBuddyCreditNumber(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '--';
+    return String(Math.round(value * 100) / 100);
+  }
+
+  function formatBuddyChannelCredits(channel) {
+    if (!channel) return '--';
+    if (channel.unlimited) return `${channel.code}:∞`;
+    if (!channel.hasRemaining) return `${channel.code}:--`;
+    return `${channel.code}:${formatBuddyCreditNumber(channel.remaining)}`;
+  }
+
   const api = {
     summarize,
+    BUDDY_CHANNEL_META,
+    BUDDY_CHANNEL_ORDER,
+    normalizeBuddyModelKey,
+    normalizeBuddyCreditsPayload,
+    resolveBuddyChannelsForModel,
+    formatBuddyCreditNumber,
+    formatBuddyChannelCredits,
     classifyRequestError,
     resolveModelQuota,
     formatResetTimeZh,
