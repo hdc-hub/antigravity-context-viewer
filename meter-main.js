@@ -76,6 +76,7 @@ function resolveTargetWindow(sender) {
 
 let registered = false;
 let isAppQuitting = false;
+let lastHiddenHubWindow = null;
 const boundWindows = new WeakSet();
 const boundWebContents = new WeakSet();
 const injectionTimers = new WeakMap();
@@ -344,6 +345,7 @@ exports.installContextMeter = function (win) {
       } catch {}
     }
     const onWinVisibleOrActive = () => {
+      if (lastHiddenHubWindow === win) lastHiddenHubWindow = null;
       if (process.platform === 'win32') {
         try {
           if (typeof win.setMenuBarVisibility === 'function') win.setMenuBarVisibility(false);
@@ -355,13 +357,17 @@ exports.installContextMeter = function (win) {
     win.on?.('show', onWinVisibleOrActive);
     win.on?.('restore', onWinVisibleOrActive);
     win.on?.('focus', onWinVisibleOrActive);
+    win.once?.('closed', () => {
+      if (lastHiddenHubWindow === win) lastHiddenHubWindow = null;
+    });
 
-    // 托盘常驻与会话保持：点击窗口右上角关闭时，若满足后台常驻与主会话条件，隐藏至托盘而非销毁，避免重新打开丢失会话
+    // 托盘常驻与会话保持：点击窗口关闭按钮时，若满足后台常驻与主会话条件，隐藏至后台而非销毁，避免重新打开丢失会话
     try {
       win.on?.('close', (event) => {
         if (shouldInterceptWindowClose(win)) {
           if (typeof event?.preventDefault === 'function') {
             event.preventDefault();
+            lastHiddenHubWindow = win;
             if (typeof win.hide === 'function') win.hide();
           }
         }
@@ -439,6 +445,7 @@ try {
     app.on('base-window-created', handleCreated);
     app.on('activate', () => {
       try {
+        restoreHiddenHubWindowOnActivate();
         const utils = require('./utils');
         const wins = typeof utils.getHubWindows === 'function' ? utils.getHubWindows() : [];
         for (const w of wins) {
@@ -464,26 +471,111 @@ try {
   }
 } catch {}
 
-function isHostRunInBackgroundEnabled() {
+function restoreHiddenHubWindowOnActivate(options = {}) {
   try {
-    if (process.platform === 'darwin') return true;
-    let storagePath = null;
-    if (app && typeof app.getPath === 'function') {
+    if (isAppQuitting) return null;
+
+    let utils = null;
+    const getUtils = () => {
+      if (!utils) {
+        try {
+          utils = require('./utils');
+        } catch {}
+      }
+      return utils;
+    };
+
+    let rawWins = null;
+    if (typeof options.getHubWindows === 'function') {
+      rawWins = options.getHubWindows();
+    } else {
+      const u = getUtils();
+      if (typeof u?.getHubWindows === 'function') rawWins = u.getHubWindows();
+    }
+    if (!Array.isArray(rawWins)) return null;
+
+    const aliveWins = rawWins.filter(w => w && !w.isDestroyed?.());
+    if (aliveWins.length === 0) return null;
+
+    const hasVisibleActive = aliveWins.some(w => {
+      const visible = typeof w.isVisible === 'function' ? w.isVisible() : true;
+      const minimized = typeof w.isMinimized === 'function' ? w.isMinimized() : false;
+      return visible && !minimized;
+    });
+    if (hasVisibleActive) return null;
+
+    let target = null;
+    const preferred = Object.prototype.hasOwnProperty.call(options, 'lastHiddenWindow')
+      ? options.lastHiddenWindow
+      : lastHiddenHubWindow;
+    if (preferred && !preferred.isDestroyed?.() && aliveWins.includes(preferred)) {
+      target = preferred;
+    }
+
+    if (!target) {
+      let localWins = null;
+      if (typeof options.getLocalHubWindows === 'function') {
+        localWins = options.getLocalHubWindows();
+      } else {
+        const u = getUtils();
+        if (typeof u?.getLocalHubWindows === 'function') localWins = u.getLocalHubWindows();
+      }
+      if (Array.isArray(localWins)) {
+        target = localWins.find(w => w && !w.isDestroyed?.() && aliveWins.includes(w)) || null;
+      }
+    }
+
+    if (!target) target = aliveWins[0];
+
+    if (typeof target.isMinimized === 'function' && target.isMinimized() && typeof target.restore === 'function') {
+      target.restore();
+    }
+    if (typeof target.show === 'function') {
+      target.show();
+    }
+    if (typeof target.focus === 'function') {
+      target.focus();
+    }
+    try {
+      if (typeof options.focusApp === 'function') {
+        options.focusApp();
+      } else if (app && typeof app.focus === 'function') {
+        app.focus({ steal: true });
+      }
+    } catch {}
+
+    if (lastHiddenHubWindow === target) lastHiddenHubWindow = null;
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function isHostRunInBackgroundEnabled(options = {}) {
+  const platform = options.platform || process.platform;
+  try {
+    let storagePath = options.storagePath || null;
+    if (!storagePath && app && typeof app.getPath === 'function') {
       try {
         storagePath = path.join(app.getPath('userData'), 'app_storage.json');
       } catch {}
     }
     if (!storagePath) {
       const home = typeof os.homedir === 'function' ? os.homedir() : '';
-      const appData = process.env.APPDATA || (process.platform === 'darwin'
+      const appData = process.env.APPDATA || (platform === 'darwin'
         ? path.join(home, 'Library', 'Application Support')
         : path.join(home, '.config'));
       storagePath = path.join(appData, 'Antigravity', 'app_storage.json');
     }
-    if (!fs.existsSync(storagePath)) return false;
+    if (!fs.existsSync(storagePath)) {
+      return platform === 'darwin';
+    }
     const content = fs.readFileSync(storagePath, 'utf8');
     const data = JSON.parse(content);
-    return data?.runInBackground === 'true' || data?.runInBackground === true;
+    if (data && data.runInBackground !== undefined && data.runInBackground !== null) {
+      return data.runInBackground === 'true' || data.runInBackground === true;
+    }
+    return platform === 'darwin';
   } catch {
     return false;
   }
@@ -531,4 +623,5 @@ exports.setAppQuitting = setAppQuitting;
 exports.getAppQuitting = getAppQuitting;
 exports.shouldInterceptWindowClose = shouldInterceptWindowClose;
 exports.isHostRunInBackgroundEnabled = isHostRunInBackgroundEnabled;
+exports.restoreHiddenHubWindowOnActivate = restoreHiddenHubWindowOnActivate;
 exports.getWindowWebContents = getWindowWebContents;

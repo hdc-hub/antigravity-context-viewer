@@ -602,6 +602,7 @@
         el('badge-overflow')?.setAttribute('aria-expanded', 'false');
       }
       syncSpeedBadgeText();
+      if (lastQuotaSummary) renderOfficialQuotaBadge();
     }
     renderSessionCost();
   }
@@ -3603,6 +3604,7 @@
   
   // ─── 官方模型配额实时监控 (Quota Monitor) ──────────────────────────
   let lastQuotaSummary = null;
+  let lastQuotaMetrics = { gemini: null, claude: null };
   let lastQuotaSync = 0;
   let lastBuddyCredits = null;
   let lastBuddySync = 0;
@@ -3790,75 +3792,183 @@
     return shortItems.length ? `${baseTitle} (${shortItems.join(' / ')})` : baseTitle;
   }
 
+  function formatQuotaTooltipLine(label, m) {
+    if (!m) return '';
+    const fmtReset = iso => {
+      const r = formatCountdown(iso);
+      if (r === '--') return '';
+      return r === '即将刷新' ? '（即将刷新）' : `（${r}后刷新）`;
+    };
+    const parts = [];
+    if (m.fPct !== null) parts.push(`5h ${m.fPct}%${fmtReset(m.fiveHResetTime)}`);
+    if (m.wPct !== null) parts.push(`周 ${m.wPct}%${fmtReset(m.weeklyResetTime)}`);
+    return parts.length ? `${label}：${parts.join('｜')}` : '';
+  }
+
+  function renderOfficialQuotaBadge() {
+    if (applyBuddyQuotaBadge()) return true;
+    const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
+    const qAmount = el('quota-amount');
+    const bQuota = el('badge-quota');
+    const ovQuota = el('overflow-quota-val');
+    if (!qAmount || !core || typeof core.buildOfficialQuotaBadgeModel !== 'function') return false;
+
+    const badgeModel = core.buildOfficialQuotaBadgeModel(
+      lastQuotaMetrics.gemini,
+      lastQuotaMetrics.claude,
+      {
+        compact: state.layoutMode === 'compact',
+        currentModel: getCurrentSessionModel()
+      }
+    );
+    if (!badgeModel || !badgeModel.items.length) return false;
+
+    qAmount.textContent = '';
+    for (const item of badgeModel.items) {
+      const groupSpan = document.createElement('span');
+      groupSpan.className = 'quota-badge-group';
+
+      const prefixSpan = document.createElement('span');
+      prefixSpan.className = 'quota-badge-prefix';
+      prefixSpan.textContent = `${item.prefix}:`;
+      groupSpan.appendChild(prefixSpan);
+
+      if (item.collapsed) {
+        const valSpan = document.createElement('span');
+        valSpan.className = 'quota-badge-val';
+        valSpan.style.color = getQuotaColor(item.singlePct);
+        valSpan.textContent = `${item.singleInt}%`;
+        groupSpan.appendChild(valSpan);
+      } else {
+        const fSpan = document.createElement('span');
+        fSpan.className = 'quota-badge-val';
+        fSpan.style.color = getQuotaColor(item.fPct);
+        fSpan.textContent = String(item.fInt);
+        groupSpan.appendChild(fSpan);
+
+        const sepSpan = document.createElement('span');
+        sepSpan.className = 'quota-badge-sep';
+        sepSpan.textContent = '/';
+        groupSpan.appendChild(sepSpan);
+
+        const wSpan = document.createElement('span');
+        wSpan.className = 'quota-badge-val';
+        wSpan.style.color = getQuotaColor(item.wPct);
+        wSpan.textContent = String(item.wInt);
+        groupSpan.appendChild(wSpan);
+
+        const unitSpan = document.createElement('span');
+        unitSpan.className = 'quota-badge-unit';
+        unitSpan.style.color = getQuotaColor(item.wPct);
+        unitSpan.textContent = '%';
+        groupSpan.appendChild(unitSpan);
+      }
+
+      qAmount.appendChild(groupSpan);
+    }
+
+    if (ovQuota) ovQuota.textContent = badgeModel.fullText;
+    if (bQuota) {
+      bQuota.style.color = getQuotaColor(badgeModel.minPct);
+      const tipLines = [
+        formatQuotaTooltipLine('Gemini', lastQuotaMetrics.gemini),
+        formatQuotaTooltipLine('Claude', lastQuotaMetrics.claude)
+      ].filter(Boolean);
+      tipLines.push('点击展开详细看板');
+      bQuota.title = tipLines.join('\n');
+    }
+    return false;
+  }
+
   function renderQuotaData(data) {
     if (!data?.response?.groups) return;
     lastQuotaSummary = data;
+    const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
     const groups = data.response.groups;
 
     const gGroup = groups.find(g => g.displayName?.toLowerCase().includes('gemini'));
     const cGroup = groups.find(g => g.displayName?.toLowerCase().includes('claude') || g.displayName?.toLowerCase().includes('gpt'));
 
+    function extractMetricsFallback(group) {
+      if (!group || typeof group !== 'object') return null;
+      const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+      const weekly = buckets.find(b => b && b.window === 'weekly') || buckets[0] || null;
+      const fiveH = buckets.find(b => b && b.window === '5h') || (buckets.length > 1 ? buckets[1] : null);
+      const toPct = b => {
+        if (!b) return null;
+        return Math.round(Math.max(0, Math.min(1, Number(b.remainingFraction ?? 1))) * 1000) / 10;
+      };
+      const wPct = toPct(weekly);
+      const fPct = toPct(fiveH);
+      const pcts = [wPct, fPct].filter(v => typeof v === 'number');
+      return {
+        hasWeekly: Boolean(weekly),
+        hasFiveH: Boolean(fiveH),
+        wPct,
+        fPct,
+        wInt: wPct !== null ? Math.round(wPct) : null,
+        fInt: fPct !== null ? Math.round(fPct) : null,
+        minPct: pcts.length ? Math.min(...pcts) : 100,
+        weeklyResetTime: weekly?.resetTime || null,
+        fiveHResetTime: fiveH?.resetTime || null
+      };
+    }
+
     function updateGroup(prefix, group) {
       if (!group) return null;
-      const weekly = group.buckets?.find(b => b.window === 'weekly') || group.buckets?.[0];
-      const fiveH = group.buckets?.find(b => b.window === '5h') || group.buckets?.[1];
-      const wPct = Math.round((weekly?.remainingFraction ?? 1) * 1000) / 10;
-      const fPct = Math.round((fiveH?.remainingFraction ?? 1) * 1000) / 10;
+      const m = (core && typeof core.extractQuotaGroupMetrics === 'function')
+        ? core.extractQuotaGroupMetrics(group)
+        : extractMetricsFallback(group);
+      if (!m) return null;
 
       const nEl = el(`ov-${prefix}-name`);
+      const fEl = el(`ov-${prefix}-5h`);
+      const fBar = el(`ov-${prefix}-5h-bar`);
+      const r5El = el(`ov-${prefix}-reset`);
       const wEl = el(`ov-${prefix}-pct`);
       const wBar = el(`ov-${prefix}-bar`);
-      const fEl = el(`ov-${prefix}-5h`);
-      const rEl = el(`ov-${prefix}-reset`);
+      const rwEl = el(`ov-${prefix}-weekly-reset`);
 
       if (nEl) {
         nEl.textContent = formatQuotaGroupTitle(prefix, group);
         if (group.description) nEl.title = group.description;
       }
+
+      if (fEl) {
+        fEl.textContent = m.fPct !== null ? `${m.fPct}%` : '--';
+        fEl.style.color = m.fPct !== null ? getQuotaColor(m.fPct) : 'var(--ag-text-muted)';
+      }
+      if (fBar) {
+        fBar.style.width = m.fPct !== null ? `${m.fPct}%` : '0%';
+        fBar.style.backgroundColor = m.fPct !== null ? getQuotaColor(m.fPct) : 'transparent';
+        fBar.style.opacity = m.fPct !== null ? '1' : '0.35';
+      }
+      if (r5El) {
+        r5El.textContent = m.fPct !== null ? formatCountdown(m.fiveHResetTime) : '--';
+      }
+
       if (wEl) {
-        wEl.textContent = `${wPct}%`;
-        wEl.style.color = getQuotaColor(wPct);
+        wEl.textContent = m.wPct !== null ? `${m.wPct}%` : '--';
+        wEl.style.color = m.wPct !== null ? getQuotaColor(m.wPct) : 'var(--ag-text-muted)';
       }
       if (wBar) {
-        wBar.style.width = `${wPct}%`;
-        wBar.style.backgroundColor = getQuotaColor(wPct);
+        wBar.style.width = m.wPct !== null ? `${m.wPct}%` : '0%';
+        wBar.style.backgroundColor = m.wPct !== null ? getQuotaColor(m.wPct) : 'transparent';
+        wBar.style.opacity = m.wPct !== null ? '1' : '0.35';
       }
-      if (fEl) fEl.textContent = `${fPct}%`;
-      if (rEl) rEl.textContent = formatCountdown(fiveH?.resetTime || weekly?.resetTime);
-      return { wPct, fPct };
+      if (rwEl) {
+        rwEl.textContent = m.wPct !== null ? formatCountdown(m.weeklyResetTime) : '--';
+      }
+
+      return m;
     }
 
     const gRes = updateGroup('gemini', gGroup);
     const cRes = updateGroup('claude', cGroup);
-
-    // 顶部胶囊实时同步
-    const qAmount = el('quota-amount');
-    const bQuota = el('badge-quota');
-    const ovQuota = el('overflow-quota-val');
-    if (qAmount && (gRes || cRes)) {
-      const parts = [];
-      if (gRes) parts.push(`G:${Math.round(gRes.wPct)}%`);
-      if (cRes) parts.push(`C:${Math.round(cRes.wPct)}%`);
-      const qText = parts.join(' ');
-      qAmount.textContent = qText;
-      if (ovQuota) ovQuota.textContent = qText;
-      const pcts = [gRes?.wPct, cRes?.wPct].filter(v => typeof v === 'number');
-      const minPct = pcts.length ? Math.min(...pcts) : 100;
-      if (bQuota) {
-        bQuota.style.color = getQuotaColor(minPct);
-        bQuota.title = '当前账号模型配额余量与重置倒计时（点击展开详情）';
-      }
-    }
+    lastQuotaMetrics = { gemini: gRes, claude: cRes };
 
     renderBuddyCreditsPanel();
-    if (applyBuddyQuotaBadge()) {
-      const timeEl0 = el('ov-quota-time');
-      if (timeEl0) {
-        const now0 = new Date();
-        timeEl0.textContent = `更新于 ${String(now0.getHours()).padStart(2, '0')}:${String(now0.getMinutes()).padStart(2, '0')}:${String(now0.getSeconds()).padStart(2, '0')}`;
-      }
-      return;
-    }
+    renderOfficialQuotaBadge();
 
     const timeEl = el('ov-quota-time');
     if (timeEl) {
@@ -3900,8 +4010,7 @@
     if (modelName === lastAppliedQuotaModel) return;
     lastAppliedQuotaModel = modelName;
     renderBuddyCreditsPanel();
-    if (applyBuddyQuotaBadge()) return;
-    if (lastQuotaSummary) renderQuotaData(lastQuotaSummary);
+    renderOfficialQuotaBadge();
   }
 
   async function pollLiveQuota() {

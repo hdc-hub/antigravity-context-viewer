@@ -159,14 +159,26 @@
         <div class="quota-model-box">
           <div class="quota-row-header">
             <span id="ov-gemini-name" class="quota-model-name">Gemini Models</span>
-            <span id="ov-gemini-pct" class="quota-model-pct" style="color:#10b981">--%</span>
           </div>
-          <div class="quota-bar-track">
-            <div id="ov-gemini-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
-          </div>
-          <div class="quota-row-meta">
-            <span>5h 限额余量: <strong id="ov-gemini-5h" style="color:var(--ag-text-primary)">--</strong></span>
-            <span>刷新倒计时: <strong id="ov-gemini-reset" style="color:var(--ag-text-primary)">--</strong></span>
+          <div class="quota-bucket-list">
+            <div class="quota-bucket-row">
+              <div class="quota-bucket-meta">
+                <span class="quota-bucket-label">5h 限额 <strong id="ov-gemini-5h" class="quota-bucket-pct" style="color:#10b981">--%</strong></span>
+                <span class="quota-bucket-reset">刷新: <strong id="ov-gemini-reset" class="quota-reset-val">--</strong></span>
+              </div>
+              <div class="quota-bar-track quota-bar-thin">
+                <div id="ov-gemini-5h-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
+              </div>
+            </div>
+            <div class="quota-bucket-row">
+              <div class="quota-bucket-meta">
+                <span class="quota-bucket-label">周额度 <strong id="ov-gemini-pct" class="quota-bucket-pct" style="color:#10b981">--%</strong></span>
+                <span class="quota-bucket-reset">刷新: <strong id="ov-gemini-weekly-reset" class="quota-reset-val">--</strong></span>
+              </div>
+              <div class="quota-bar-track quota-bar-thin">
+                <div id="ov-gemini-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -174,14 +186,26 @@
         <div class="quota-model-box" style="margin-top:8px">
           <div class="quota-row-header">
             <span id="ov-claude-name" class="quota-model-name">Claude &amp; GPT Models</span>
-            <span id="ov-claude-pct" class="quota-model-pct" style="color:#10b981">--%</span>
           </div>
-          <div class="quota-bar-track">
-            <div id="ov-claude-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
-          </div>
-          <div class="quota-row-meta">
-            <span>5h 限额余量: <strong id="ov-claude-5h" style="color:var(--ag-text-primary)">--</strong></span>
-            <span>刷新倒计时: <strong id="ov-claude-reset" style="color:var(--ag-text-primary)">--</strong></span>
+          <div class="quota-bucket-list">
+            <div class="quota-bucket-row">
+              <div class="quota-bucket-meta">
+                <span class="quota-bucket-label">5h 限额 <strong id="ov-claude-5h" class="quota-bucket-pct" style="color:#10b981">--%</strong></span>
+                <span class="quota-bucket-reset">刷新: <strong id="ov-claude-reset" class="quota-reset-val">--</strong></span>
+              </div>
+              <div class="quota-bar-track quota-bar-thin">
+                <div id="ov-claude-5h-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
+              </div>
+            </div>
+            <div class="quota-bucket-row">
+              <div class="quota-bucket-meta">
+                <span class="quota-bucket-label">周额度 <strong id="ov-claude-pct" class="quota-bucket-pct" style="color:#10b981">--%</strong></span>
+                <span class="quota-bucket-reset">刷新: <strong id="ov-claude-weekly-reset" class="quota-reset-val">--</strong></span>
+              </div>
+              <div class="quota-bar-track quota-bar-thin">
+                <div id="ov-claude-bar" class="quota-bar-fill" style="width:0%;background:#10b981"></div>
+              </div>
+            </div>
           </div>
         </div>
 

@@ -1971,6 +1971,112 @@
     return `${channel.code}:${formatBuddyCreditNumber(channel.remaining)}`;
   }
 
+  function inferOfficialQuotaGroup(modelName) {
+    const s = String(modelName || '').trim();
+    if (!s) return null;
+    if (/gemini|neon|carbon|helium|hydrogen|orchestrator/i.test(s)) return 'gemini';
+    if (/claude|opus|sonnet|haiku|gpt|o1|o3|o4|openai/i.test(s)) return 'claude';
+    return null;
+  }
+
+  function extractQuotaGroupMetrics(group) {
+    if (!group || typeof group !== 'object') return null;
+    const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+    const weekly = buckets.find(b => b && b.window === 'weekly') || buckets[0] || null;
+    const fiveH = buckets.find(b => b && b.window === '5h') || (buckets.length > 1 ? buckets[1] : null);
+    const toPct = bucket => {
+      if (!bucket) return null;
+      const frac = Math.max(0, Math.min(1, Number(bucket.remainingFraction ?? 1)));
+      return Math.round(frac * 1000) / 10;
+    };
+    const wPct = toPct(weekly);
+    const fPct = toPct(fiveH);
+    const wInt = wPct !== null ? Math.round(wPct) : null;
+    const fInt = fPct !== null ? Math.round(fPct) : null;
+    const pcts = [wPct, fPct].filter(v => typeof v === 'number');
+    const minPct = pcts.length ? Math.min(...pcts) : 100;
+    return {
+      hasWeekly: Boolean(weekly),
+      hasFiveH: Boolean(fiveH),
+      wPct,
+      fPct,
+      wInt,
+      fInt,
+      minPct,
+      weeklyResetTime: weekly?.resetTime || null,
+      fiveHResetTime: fiveH?.resetTime || null
+    };
+  }
+
+  function buildOfficialQuotaBadgeModel(gMetrics, cMetrics, options = {}) {
+    const rawEntries = [
+      { key: 'gemini', prefix: 'G', metrics: gMetrics },
+      { key: 'claude', prefix: 'C', metrics: cMetrics }
+    ];
+    const allItems = [];
+    for (const entry of rawEntries) {
+      const m = entry.metrics;
+      if (!m) continue;
+      if (m.fInt !== null && m.wInt !== null) {
+        if (m.fInt === 100 && m.wInt === 100) {
+          allItems.push({
+            key: entry.key,
+            prefix: entry.prefix,
+            collapsed: true,
+            singlePct: 100,
+            singleInt: 100,
+            minPct: m.minPct,
+            text: `${entry.prefix}:100%`
+          });
+        } else {
+          allItems.push({
+            key: entry.key,
+            prefix: entry.prefix,
+            collapsed: false,
+            fPct: m.fPct,
+            wPct: m.wPct,
+            fInt: m.fInt,
+            wInt: m.wInt,
+            minPct: m.minPct,
+            text: `${entry.prefix}:${m.fInt}/${m.wInt}%`
+          });
+        }
+      } else {
+        const singlePct = m.fPct !== null ? m.fPct : m.wPct;
+        const singleInt = singlePct !== null ? Math.round(singlePct) : null;
+        if (singleInt === null) continue;
+        allItems.push({
+          key: entry.key,
+          prefix: entry.prefix,
+          collapsed: true,
+          singlePct,
+          singleInt,
+          minPct: m.minPct,
+          text: `${entry.prefix}:${singleInt}%`
+        });
+      }
+    }
+    const minPcts = allItems.map(x => x.minPct).filter(v => typeof v === 'number');
+    const globalMinPct = minPcts.length ? Math.min(...minPcts) : 100;
+    const fullText = allItems.map(x => x.text).join(' ');
+    let items = allItems;
+    if (options.compact === true && allItems.length > 1) {
+      const activeKey = inferOfficialQuotaGroup(options.currentModel);
+      let chosen = activeKey ? allItems.find(x => x.key === activeKey) : null;
+      if (!chosen) {
+        chosen = allItems.reduce((best, cur) => (cur.minPct < best.minPct ? cur : best), allItems[0]);
+      }
+      items = [chosen];
+    }
+    return {
+      items,
+      allItems,
+      text: items.map(x => x.text).join(' '),
+      fullText,
+      minPct: globalMinPct
+    };
+  }
+
   const api = {
     summarize,
     BUDDY_CHANNEL_META,
@@ -1980,6 +2086,9 @@
     resolveBuddyChannelsForModel,
     formatBuddyCreditNumber,
     formatBuddyChannelCredits,
+    inferOfficialQuotaGroup,
+    extractQuotaGroupMetrics,
+    buildOfficialQuotaBadgeModel,
     classifyRequestError,
     resolveModelQuota,
     formatResetTimeZh,

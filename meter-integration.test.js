@@ -495,3 +495,232 @@ test('BuddyGateway 反代渠道积分：聚合账号、按模型匹配渠道、�
   // 未连接降级为空渠道
   assert.deepEqual(core.normalizeBuddyCreditsPayload({ ok: false, connected: false, accounts: [], logs: [] }), []);
 });
+
+// ============================================================================
+// 16. 官方配额双值顶栏模型 (方案 A) 与双进度条渲染产物校验
+// ============================================================================
+test('官方配额方案 A：5h/周双值折叠、独立预警色、窄屏当前模型自适应与渲染产物双进度条节点', () => {
+  const gGroup = {
+    displayName: 'Gemini Models',
+    buckets: [
+      { window: 'weekly', remainingFraction: 0.945, resetTime: '2026-12-31T00:00:00Z' },
+      { window: '5h', remainingFraction: 0.813, resetTime: '2026-12-29T05:30:00Z' }
+    ]
+  };
+  const cGroup = {
+    displayName: 'Claude & GPT Models',
+    buckets: [
+      { window: 'weekly', remainingFraction: 1, resetTime: null },
+      { window: '5h', remainingFraction: 1, resetTime: null }
+    ]
+  };
+
+  const gMetrics = core.extractQuotaGroupMetrics(gGroup);
+  const cMetrics = core.extractQuotaGroupMetrics(cGroup);
+  assert.equal(gMetrics.fPct, 81.3);
+  assert.equal(gMetrics.wPct, 94.5);
+  assert.equal(gMetrics.fInt, 81);
+  assert.equal(gMetrics.wInt, 95);
+  assert.equal(gMetrics.minPct, 81.3);
+  assert.equal(gMetrics.fiveHResetTime, '2026-12-29T05:30:00Z');
+  assert.equal(gMetrics.weeklyResetTime, '2026-12-31T00:00:00Z');
+
+  assert.equal(cMetrics.fPct, 100);
+  assert.equal(cMetrics.wPct, 100);
+  assert.equal(cMetrics.fiveHResetTime, null);
+  assert.equal(cMetrics.weeklyResetTime, null);
+
+  // 宽屏：5h/周双值，全 100% 自动折叠
+  const wide = core.buildOfficialQuotaBadgeModel(gMetrics, cMetrics, { compact: false });
+  assert.equal(wide.text, 'G:81/95% C:100%');
+  assert.equal(wide.fullText, 'G:81/95% C:100%');
+  assert.equal(wide.items.length, 2);
+  assert.equal(wide.items[0].collapsed, false);
+  assert.equal(wide.items[1].collapsed, true);
+  assert.equal(wide.minPct, 81.3);
+
+  // 5h 与周相等但均未满 100% 时不折叠
+  const equalLow = core.extractQuotaGroupMetrics({
+    buckets: [
+      { window: 'weekly', remainingFraction: 0.8 },
+      { window: '5h', remainingFraction: 0.8 }
+    ]
+  });
+  const equalModel = core.buildOfficialQuotaBadgeModel(equalLow, null, { compact: false });
+  assert.equal(equalModel.text, 'G:80/80%');
+  assert.equal(equalModel.items[0].collapsed, false);
+
+  // 窄屏：按当前会话模型选取对应分组
+  const compactGemini = core.buildOfficialQuotaBadgeModel(gMetrics, cMetrics, {
+    compact: true,
+    currentModel: 'Gemini Neon (High)'
+  });
+  assert.equal(compactGemini.text, 'G:81/95%');
+  assert.equal(compactGemini.fullText, 'G:81/95% C:100%');
+
+  const compactClaude = core.buildOfficialQuotaBadgeModel(gMetrics, cMetrics, {
+    compact: true,
+    currentModel: 'Claude Sonnet 5.5'
+  });
+  assert.equal(compactClaude.text, 'C:100%');
+  assert.equal(compactClaude.fullText, 'G:81/95% C:100%');
+
+  // 窄屏无模型时选取 minPct 较低的分组
+  const compactFallback = core.buildOfficialQuotaBadgeModel(gMetrics, cMetrics, {
+    compact: true,
+    currentModel: ''
+  });
+  assert.equal(compactFallback.text, 'G:81/95%');
+
+  // 预警色必须反映 5h 耗尽
+  const fiveHExhausted = core.extractQuotaGroupMetrics({
+    buckets: [
+      { window: 'weekly', remainingFraction: 0.9 },
+      { window: '5h', remainingFraction: 0.12 }
+    ]
+  });
+  const exhaustModel = core.buildOfficialQuotaBadgeModel(fiveHExhausted, cMetrics, { compact: false });
+  assert.equal(exhaustModel.minPct, 12);
+  assert.equal(exhaustModel.text, 'G:12/90% C:100%');
+
+  // 渲染产物包含双进度条 DOM ID 与构建模型调用
+  for (const token of [
+    'ov-gemini-5h-bar',
+    'ov-gemini-weekly-reset',
+    'ov-claude-5h-bar',
+    'ov-claude-weekly-reset',
+    'buildOfficialQuotaBadgeModel'
+  ]) {
+    assert.equal(rendererSource.includes(token), true, `meter-renderer.js 应包含 ${token}`);
+  }
+});
+
+// ============================================================================
+// macOS Dock activate 唤回隐藏主窗口与后台常驻设置读取单元测试
+// ============================================================================
+test('单元测试：macOS 点击 Dock 图标 activate 时唤回被 hide 的主窗口', () => {
+  const {
+    restoreHiddenHubWindowOnActivate,
+    isHostRunInBackgroundEnabled,
+    setAppQuitting
+  } = require('./meter-main');
+
+  const makeMockWin = ({ visible = false, minimized = false, destroyed = false } = {}) => {
+    const calls = [];
+    const win = {
+      calls,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      isDestroyed: () => destroyed,
+      restore: () => {
+        minimized = false;
+        calls.push('restore');
+      },
+      show: () => {
+        visible = true;
+        calls.push('show');
+      },
+      focus: () => {
+        calls.push('focus');
+      }
+    };
+    return win;
+  };
+
+  try {
+    setAppQuitting(false);
+
+    // 1. 主窗口被关闭拦截 hide 后，点击 Dock 图标应重新 show + focus 并激活应用
+    const hiddenWin = makeMockWin({ visible: false, minimized: false });
+    let appFocused = 0;
+    const restored1 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [hiddenWin],
+      getLocalHubWindows: () => [hiddenWin],
+      focusApp: () => {
+        appFocused++;
+      }
+    });
+    assert.equal(restored1, hiddenWin, '应返回并唤回被隐藏的主窗口');
+    assert.deepEqual(hiddenWin.calls, ['show', 'focus']);
+    assert.equal(appFocused, 1, '应触发应用前置聚焦');
+
+    // 2. 主窗口处于最小化状态时，应依次 restore -> show -> focus
+    const minWin = makeMockWin({ visible: true, minimized: true });
+    const restored2 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [minWin],
+      getLocalHubWindows: () => [minWin],
+      focusApp: () => {}
+    });
+    assert.equal(restored2, minWin);
+    assert.deepEqual(minWin.calls, ['restore', 'show', 'focus']);
+
+    // 3. 已存在可见且未最小化的主窗口时，不应误把其他隐藏窗口弹出来
+    const visibleWin = makeMockWin({ visible: true, minimized: false });
+    const otherHiddenWin = makeMockWin({ visible: false, minimized: false });
+    const restored3 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [otherHiddenWin, visibleWin],
+      getLocalHubWindows: () => [otherHiddenWin, visibleWin],
+      focusApp: () => {}
+    });
+    assert.equal(restored3, null);
+    assert.deepEqual(otherHiddenWin.calls, []);
+
+    // 4. 没有任何主窗口时返回 null，交由宿主原生 activate 新建窗口
+    const restored4 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [],
+      getLocalHubWindows: () => [],
+      focusApp: () => {}
+    });
+    assert.equal(restored4, null);
+
+    // 5. 应用退出中不唤回窗口
+    setAppQuitting(true);
+    const quittingHiddenWin = makeMockWin({ visible: false, minimized: false });
+    const restored5 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [quittingHiddenWin],
+      getLocalHubWindows: () => [quittingHiddenWin],
+      focusApp: () => {}
+    });
+    assert.equal(restored5, null);
+    assert.deepEqual(quittingHiddenWin.calls, []);
+    setAppQuitting(false);
+
+    // 6. 多隐藏窗口时优先唤回本地 Hub 窗口或最近隐藏窗口
+    const sshHiddenWin = makeMockWin({ visible: false, minimized: false });
+    const localHiddenWin = makeMockWin({ visible: false, minimized: false });
+    const restored6 = restoreHiddenHubWindowOnActivate({
+      getHubWindows: () => [sshHiddenWin, localHiddenWin],
+      getLocalHubWindows: () => [localHiddenWin],
+      lastHiddenWindow: null,
+      focusApp: () => {}
+    });
+    assert.equal(restored6, localHiddenWin);
+    assert.deepEqual(localHiddenWin.calls, ['show', 'focus']);
+    assert.deepEqual(sshHiddenWin.calls, []);
+  } finally {
+    setAppQuitting(false);
+  }
+
+  // 7. isHostRunInBackgroundEnabled 尊重 macOS 显式关闭，同时保留 macOS 默认开启语义
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bg-setting-'));
+  try {
+    const missingFile = path.join(tmpDir, 'missing.json');
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'darwin', storagePath: missingFile }), true);
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'win32', storagePath: missingFile }), false);
+
+    const disabledFile = path.join(tmpDir, 'disabled.json');
+    fs.writeFileSync(disabledFile, JSON.stringify({ runInBackground: 'false' }), 'utf8');
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'darwin', storagePath: disabledFile }), false);
+
+    const unsetFile = path.join(tmpDir, 'unset.json');
+    fs.writeFileSync(unsetFile, JSON.stringify({ zoomLevel: '0.5' }), 'utf8');
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'darwin', storagePath: unsetFile }), true);
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'win32', storagePath: unsetFile }), false);
+
+    const enabledFile = path.join(tmpDir, 'enabled.json');
+    fs.writeFileSync(enabledFile, JSON.stringify({ runInBackground: 'true' }), 'utf8');
+    assert.equal(isHostRunInBackgroundEnabled({ platform: 'win32', storagePath: enabledFile }), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
